@@ -1,0 +1,43 @@
+FROM python:3.12-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DJANGO_ENV=production
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM base AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+FROM base
+COPY --from=builder /install /usr/local
+COPY . .
+
+RUN mkdir -p /app/media /app/staticfiles \
+    && addgroup --system devflow && adduser --system --ingroup devflow devflow \
+    && chown -R devflow:devflow /app
+
+USER devflow
+
+# collectstatic doesn't need production security settings (HTTPS redirect,
+# HSTS, etc.) and no real secrets exist yet at build time — temporarily use
+# the development settings module for this one step so the new
+# production.py safety check (which refuses to boot with placeholder
+# secrets) doesn't fail the image build. Real secrets are supplied via
+# env_file at container runtime, when DJANGO_ENV=production takes over.
+RUN DJANGO_ENV=development python manage.py collectstatic --noinput
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:8000/api/schema/ || exit 1
+
+CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "config.asgi:application"]
